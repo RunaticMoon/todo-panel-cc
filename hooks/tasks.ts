@@ -117,7 +117,7 @@ export function parseJsonObject(text: string): Record<string, unknown> | undefin
   // closing ``` it sees, so a real outer fence leaves it holding a truncated body;
   // prefer the raw object when it crosses the opening fence or outlives that stop.
   if (raw !== undefined && fence !== null) {
-    const bodyStart = fence.index + fence[0].length - fence[1].length - 3
+    const bodyStart = fence.index + fence[0].length - (fence[1] ?? '').length - 3
     const bodyEnd = fence.index + fence[0].length - 3
     const crossesOpening = raw.start < fence.index && fence.index < raw.end
     const crossesClosing = bodyStart <= raw.start && bodyEnd < raw.end
@@ -128,7 +128,7 @@ export function parseJsonObject(text: string): Record<string, unknown> | undefin
   }
 
   if (fence !== null) {
-    const fenced = findJsonObject(fence[1])
+    const fenced = findJsonObject(fence[1] ?? '')
 
     if (fenced !== undefined) {
       return fenced.value

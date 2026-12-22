@@ -52,8 +52,8 @@ test('parseJsonObject preserves fences, braces and escaped quotes in values', as
 
   expect(parsed).toEqual(payload)
   expect(parseTasks(parsed ?? {})?.title).toBe(payload.title)
-  expect(parseTasks(parsed ?? {})?.tasks[0]?.text).toBe(payload.tasks[0].text)
-  expect(parseTasks(parsed ?? {})?.tasks[0]?.group).toBe(payload.tasks[0].group)
+  expect(parseTasks(parsed ?? {})?.tasks[0]?.text).toBe(payload.tasks[0]?.text)
+  expect(parseTasks(parsed ?? {})?.tasks[0]?.group).toBe(payload.tasks[0]?.group)
 })
 
 test('parseJsonObject reads a real outer fence, even one around an inner fence', async () => {
