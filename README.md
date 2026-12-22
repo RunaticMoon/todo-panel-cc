@@ -14,20 +14,26 @@ When Claude hands you a checklist mid-conversation (review and merge a PR, check
 - Once every step is done the band says so and offers **지우기** (clear).
 - Hotkeys d / a / h / c (and q to close the pane) work while the band or pane has focus (ctrl+x tab).
 - In the fullscreen layout (`/tui fullscreen`) every button and every step in the expanded list takes a mouse click.
-- The next step is also pinned as a status line under the prompt (`todo-panel: 📋 다음 할 일 2/4: …`), which no other plugin can cover.
+- Collapse the band (ctrl+x ctrl+a) and the next step moves to a status line under the prompt (`todo-panel: 📋 다음 할 일 2/4: …`). While the band shows it, the status line stays empty. **숨기기** hides both.
 
-### When another plugin holds the band
+### Is it still needed next to Claude Code's own to-do list?
 
-The band above the prompt draws one tree. A plugin that draws its own band without passing it on (a custom effort/status panel, say) hides todo-panel's band. todo-panel notices that its band never runs and opens a **pane** with the full list instead, docked beside the transcript. A pane the model's tool call opens on its own is drawn only on terminals at least 144 columns wide; `/todo` or `/todo pane` opens it at any width. The status line shows the next step either way.
+They track different things. Claude Code's to-do tools (TodoWrite, TaskCreate, …) hold *Claude's* work plan, and are no longer offered on current models unless `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` is set. todo-panel holds the steps *you* have to do, which Claude Code itself does not track.
 
-When todo-panel is the one above, it keeps whatever the plugins beneath draw, under its list.
+### When the band cannot show it
+
+Claude Code gives each plugin a row of its own in the band, so another plugin's band sits beside todo-panel's. Where todo-panel's row is never drawn (a surface with no band, or a plugin that answers over it), it opens a **pane** with the full list instead, docked beside the transcript, and uses the status line. A pane the model's tool call opens on its own is drawn only on terminals at least 144 columns wide; `/todo` or `/todo pane` opens it at any width. `/todo` also opens the pane while the band is collapsed.
+
+In the pane a long list scrolls between the header and the buttons. Minimized to a widget in the desktop app, it shows the next step alone.
 
 ## How the list gets there
 
 The mod adds a short, static note to the session through a SessionStart hook, so it is there at every startup, resume, clear and compact. It also adds two tools:
 
 - `set_user_tasks`: Claude calls it when its reply gives you two or more steps to do yourself.
-- `mark_user_tasks`: Claude calls it when you say you finished (or undid) a step, e.g. "#100 머지했어".
+- `mark_user_tasks`: Claude calls it when you say you finished (or undid) a step, e.g. "#100 머지했어". With no arguments it reads the list back.
+
+Only the main conversation is offered them: a subagent reports to Claude, not to you, so it cannot replace your list.
 
 Tool results include a `listId` identifying the list generation. Send that value
 with `mark_user_tasks` when using task numbers. If the list was replaced or
@@ -52,7 +58,7 @@ whose list changed since it read the numbers is skipped the same way.
 
 | Command | What it does |
 | --- | --- |
-| `/todo` | Toggle between the next step and the full list (opens the pane when the band is held) |
+| `/todo` | Toggle between the next step and the full list (opens the pane when the band is collapsed or not drawn) |
 | `/todo pane` / `/todo close` | Open or close the full list in a pane (the pane's **닫기** button and its ✕ close it too) |
 | `/todo done [n…]` | Mark the next step (or steps n…) done |
 | `/todo undo <n…>` | Mark steps n… not done |
@@ -60,7 +66,7 @@ whose list changed since it read the numbers is skipped the same way.
 | `/todo show` / `/todo hide` | Show (expanded) or hide the band |
 | `/todo clear` | Remove the list |
 
-The list belongs to the session: it is gone after `--resume`.
+The list belongs to the conversation: it comes back, progress included, on `--resume` and in a fork, follows a rewind, and survives compaction. `/clear` starts without it. (Needs a Claude Code with `lasts: "transcript"` for mods; checked on 2.1.355.)
 
 ## Install
 

@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Elements, EngineInterface, Register } from 'claude-code'
 
-import type { TaskList } from '../types'
+import type { Panel, TaskList } from '../types'
 import { describe, doneCount, markTasks, nextIndex, parseJsonObject, parseTasks, preserveProgress, statusLine, toIndexes } from './tasks'
 
 const panel = atom({ plugin: 'todo-panel', key: 'panel' } as const, {
@@ -46,26 +46,30 @@ const MARK_SCHEMA = {
 // What one registration keeps for itself, so two registrations never share it. It is passed to the
 // helpers rather than closed over: the engine follows $ only into functions at the top of the file.
 type Local = {
-  // Set once this plugin's band hook runs. Another plugin that draws the band without passing it
-  // on (or a surface with no band) leaves it false, and the list goes to a pane instead.
+  // Set once this plugin's band hook runs. A surface with no band, or a plugin that answers over
+  // ours, leaves it false, and the list goes to a pane instead.
   isBandSeen: boolean
+  // The person collapsed the band (ctrl+x ctrl+a): it still draws, and nothing of it is on screen.
+  isBandCollapsed: boolean
   // Orders status line writes, so a slower earlier snapshot cannot overwrite a newer one.
   statusRequest: number
 }
 
 export const register: Register = on => {
-  const local: Local = { isBandSeen: false, statusRequest: 0 }
+  const local: Local = { isBandSeen: false, isBandCollapsed: false, statusRequest: 0 }
   on('session.start', async ($, e, next) => {
     await migratePanel($)
     await $.tool.register({
       name: 'set_user_tasks',
-      description: 'Pins the steps the user must do themselves in a panel above their prompt, replacing any previous list. Call it whenever your reply gives the user a multi-step list of actions to perform. Only steps the user performs themselves; never your own work plan (that is TodoWrite) or optional suggestions.',
+      title: '할 일 고정',
+      description: 'Pins the steps the user must do themselves in a panel above their prompt, replacing any previous list. Call it whenever your reply gives the user two or more actions to perform. Only steps the user performs themselves: this is not a to-do list for your own work, and optional suggestions do not belong in it.',
       inputSchema: TASK_SCHEMA,
       isDeferred: false,
     })
     await $.tool.register({
       name: 'mark_user_tasks',
-      description: 'Marks steps of the pinned user task list as done or not done (1-based numbers), or clears the list. Call it when the user says they finished, undid or chose to skip steps. Send the listId returned with the list whose numbers you use. A changed generation rejects the update; inspect the returned list before retrying. Omitting listId keeps legacy unchecked behavior.',
+      title: '할 일 갱신',
+      description: 'Marks steps of the pinned user task list as done or not done (1-based numbers), or clears the list; with no arguments it only returns the list as it stands. Call it when the user says they finished, undid or chose to skip steps. Send the listId returned with the list whose numbers you use. A changed generation rejects the update; inspect the returned list before retrying. Omitting listId keeps legacy unchecked behavior.',
       inputSchema: MARK_SCHEMA,
       isDeferred: false,
     })
@@ -78,6 +82,30 @@ export const register: Register = on => {
     await syncStatus($, local)
 
     return next(e)
+  })
+
+  // The panel is between the main conversation and the person. A subagent reports to its parent,
+  // so a list it pinned would replace the person's own.
+  on('tool.offer', { tool: SET_TOOL }, ($, e, next) => (e.agentId === undefined ? next(e) : { isOffered: false }))
+  on('tool.offer', { tool: MARK_TOOL }, ($, e, next) => (e.agentId === undefined ? next(e) : { isOffered: false }))
+
+  // /clear and a resume inside this process swap the conversation without a session.start. The
+  // list goes with the old one, so its status line must too; a kept list then comes back below.
+  on('session.end', async ($, e, next) => {
+    showStatus($, local, null, false)
+
+    return next(e)
+  })
+
+  // The engine writes the panel itself when a resume, a fork or a rewind puts a kept list back.
+  on('state.set', { plugin: 'todo-panel', key: 'panel' }, async ($, e, next) => {
+    const written = await next(e)
+
+    if (next.origin.plugin === 'engine') {
+      showStatus($, local, e.value.list, e.value.isHidden)
+    }
+
+    return written
   })
 
   on('tool.call', { tool: SET_TOOL }, async ($, e) => {
@@ -102,7 +130,7 @@ export const register: Register = on => {
 
     let isChanged = false
     let rejection = ''
-    const changed = await update($, panel, state => {
+    const changed = await write($, state => {
       // A version miss reruns this callback; never retain an earlier outcome.
       isChanged = false
       rejection = ''
@@ -135,7 +163,7 @@ export const register: Register = on => {
       ? `No task list is pinned.\nlistId: ${changed.listId ?? 0}`
       : describe(changed.list, changed.listId ?? 0)
     if (rejection) return { result: `${rejection}\n${summary}` }
-    if (changed.list === null) return { result: summary }
+    if (changed.list === null || (input.done === undefined && input.undone === undefined)) return { result: summary }
     return { result: isChanged ? summary : `No valid task number; nothing changed.\n${summary}` }
   })
 
@@ -159,7 +187,7 @@ export const register: Register = on => {
     }
 
     if (verb === 'hide') {
-      await update($, panel, state => ({ ...state, isHidden: true }))
+      await write($, state => ({ ...state, isHidden: true }))
       await syncStatus($, local)
       return { text: '할 일 패널을 숨겼습니다. /todo show 로 다시 엽니다.' }
     }
@@ -177,7 +205,7 @@ export const register: Register = on => {
 
       // Choose, validate, record the outcome and write in one update, so a change
       // between the read above and this write cannot leave the reply stale.
-      await update($, panel, state => {
+      await write($, state => {
         // `update` re-runs this on a version miss; every outcome starts over.
         text = ''
         context = undefined
@@ -221,27 +249,34 @@ export const register: Register = on => {
       return context === undefined ? { text } : { text, context }
     }
 
-    await update($, panel, state => ({ ...state, isHidden: false }))
+    await write($, state => ({ ...state, isHidden: false }))
     await syncStatus($, local)
 
-    if (verb === 'pane' || !local.isBandSeen) {
-      await openPane($, local, true)
+    if (verb === 'pane' || !isBandShown(local)) {
+      await placePane($)
       return { text: '할 일 패널을 열었습니다.' }
     }
 
     if (verb === 'show') {
-      await update($, panel, state => ({ ...state, isExpanded: true }))
+      await write($, state => ({ ...state, isExpanded: true }))
       return { text: '할 일 패널을 펼쳤습니다.' }
     }
 
-    const { isExpanded: isNowExpanded } = await update($, panel, state => ({ ...state, isExpanded: !state.isExpanded }))
+    const { isExpanded: isNowExpanded } = await write($, state => ({ ...state, isExpanded: !state.isExpanded }))
 
     return { text: isNowExpanded ? '전체 할 일을 펼쳤습니다.' : '다음 할 일만 보여줍니다.' }
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    const wasShown = isBandShown(local)
     local.isBandSeen = true
+    local.isBandCollapsed = e.props.isCollapsed === true
     const { list: current, listId, isHidden, isExpanded: expanded } = await read($, panel)
+
+    // The status line stands in for the band, so it comes and goes as the band is collapsed.
+    if (wasShown !== isBandShown(local)) {
+      showStatus($, local, current, isHidden)
+    }
 
     if (e.props.hasSurvey || current === null || isHidden) {
       return next(e)
@@ -251,12 +286,12 @@ export const register: Register = on => {
     const elements = $.ui.resolve(e) as unknown as ListElements
     const { Box } = elements
 
-    // Whatever the plugins beneath draw in the band stays, under the list. The engine refuses its
-    // own node under a Box given a width, so the width goes on the list alone.
+    // Whatever hooks beneath add to this row stays, under the list. The engine refuses its own
+    // node under a Box given a width, so the width goes on the list alone.
     return (
       <Box flexDirection="column">
         <Box key="sized" width={Math.max(20, e.props.bodyColumns)}>
-          {drawList($, local, elements, current, listId ?? 0, { expanded, canExpand: true, canClose: false })}
+          {drawList($, local, elements, current, listId ?? 0, { expanded, canExpand: true, canClose: false, canScroll: false })}
         </Box>
         {below}
       </Box>
@@ -279,7 +314,10 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" width={Math.max(20, e.props.bodyColumns)}>
-        {drawList($, local, elements, current, listId ?? 0, { expanded: true, canExpand: false, canClose: true })}
+        {drawList($, local, elements, current, listId ?? 0, {
+          // The desktop app's minimized pane has room for a glance alone.
+          expanded: e.props.placement !== 'widget', canExpand: false, canClose: true, canScroll: true,
+        })}
       </Box>
     )
   })
@@ -287,11 +325,11 @@ export const register: Register = on => {
 
 type ListElements = Pick<Elements['terminal'], 'Box' | 'Button' | 'Text'>
 
-type DrawOptions = { expanded: boolean; canExpand: boolean; canClose: boolean }
+type DrawOptions = { expanded: boolean; canExpand: boolean; canClose: boolean; canScroll: boolean }
 
 // The list as the band and the pane draw it: the next task, or every task when expanded.
 function drawList($: EngineInterface, local: Local, { Box, Button, Text }: ListElements, current: TaskList, listId: number, options: DrawOptions) {
-  const { expanded, canExpand, canClose } = options
+  const { expanded, canExpand, canClose, canScroll } = options
   const next_ = nextIndex(current)
   const total = current.tasks.length
 
@@ -303,7 +341,7 @@ function drawList($: EngineInterface, local: Local, { Box, Button, Text }: ListE
       return l === null || i === -1 ? l : markTasks(l, [i], true)
     })
   const hide = async () => {
-    await update($, panel, state => ({ ...state, isHidden: true }))
+    await write($, state => ({ ...state, isHidden: true }))
     await syncStatus($, local)
   }
 
@@ -318,8 +356,8 @@ function drawList($: EngineInterface, local: Local, { Box, Button, Text }: ListE
 
   const controls = (
     <Box key="controls" flexDirection="row" gap={1}>
-      {next_ !== -1 && <Button key="done" hotkey="d" label="✓ 완료" onPress={finishNext} />}
-      {canExpand && <Button key="expand" hotkey="a" label={expanded ? '접기' : `전체 (${total})`} onPress={() => update($, panel, state => ({ ...state, isExpanded: !state.isExpanded }))} />}
+      {next_ !== -1 && <Button key="done" hotkey="d" variant="primary" label="✓ 완료" onPress={finishNext} />}
+      {canExpand && <Button key="expand" hotkey="a" label={expanded ? '접기' : `전체 (${total})`} onPress={() => write($, state => ({ ...state, isExpanded: !state.isExpanded }))} />}
       {next_ === -1 && <Button key="clear" hotkey="c" label="지우기" onPress={() => clearList($, local)} />}
       {canExpand && <Button key="hide" hotkey="h" label="숨기기" onPress={hide} />}
       {canClose && <Button key="close" hotkey="q" role="dismiss" label="닫기" onPress={() => closePane($)} />}
@@ -369,7 +407,8 @@ function drawList($: EngineInterface, local: Local, { Box, Button, Text }: ListE
   return (
     <Box key="list" flexDirection="column">
       {header}
-      {rows}
+      {/* In a pane a long list scrolls between the header and the controls; the band scrolls whole. */}
+      {canScroll ? <Box key="rows" flexDirection="column" overflowY="scroll" paddingRight={3}>{rows}</Box> : rows}
       {controls}
     </Box>
   )
@@ -381,24 +420,32 @@ async function migratePanel($: EngineInterface) {
   const oldList = await read($, { plugin: 'todo-panel', key: 'list' } as const)
   const oldHidden = await read($, { plugin: 'todo-panel', key: 'isHidden' } as const)
   const oldExpanded = await read($, { plugin: 'todo-panel', key: 'isExpanded' } as const)
+  // Nothing to carry over: leave the panel unwritten, so a session with no list keeps no row for it.
+  if (oldList === undefined && oldHidden === undefined && oldExpanded === undefined) return
   await update($, { plugin: 'todo-panel', key: 'panel' } as const, state => state ?? {
     ...panel.initial, list: oldList ?? null, isHidden: oldHidden ?? false, isExpanded: oldExpanded ?? false,
-  })
+  }, { lasts: 'transcript' })
+}
+
+// Every write of the panel goes through here: the last write decides whether the list comes back
+// on a resume, so one without `lasts` would drop it.
+function write($: EngineInterface, change: (state: Panel) => Panel) {
+  return update($, panel, change, { lasts: 'transcript' })
 }
 
 // Clearing is a replacement too: a numbered target read from the old list must
 // not apply to whatever comes next. The revision bump also discards a pending scan.
 async function clearList($: EngineInterface, local: Local) {
-  const cleared = await update($, panel, current => ({
+  const cleared = await write($, current => ({
     ...current, list: null, listId: (current.listId ?? 0) + 1, revision: current.revision + 1,
   }))
   await syncStatus($, local)
   return cleared
 }
 
-// Keep the status line, which no other plugin can cover, in step with each write.
+// Keep the status line in step with each write.
 async function changeList($: EngineInterface, local: Local, change: (value: TaskList | null) => TaskList | null, expectedListId?: number) {
-  const state = await update($, panel, current => {
+  const state = await write($, current => {
     // Recheck on every atomic retry, not just when the row was pressed.
     if (expectedListId !== undefined && (current.listId ?? 0) !== expectedListId) return current
     return { ...current, list: change(current.list), revision: current.revision + 1 }
@@ -408,7 +455,7 @@ async function changeList($: EngineInterface, local: Local, change: (value: Task
 }
 
 async function pin($: EngineInterface, local: Local, parsed: TaskList, isAsked: boolean) {
-  const pinned = await update($, panel, state => ({
+  const pinned = await write($, state => ({
     ...state, list: parsed, listId: (state.listId ?? 0) + 1, revision: state.revision + 1, isHidden: false, isExpanded: false,
   }))
   await syncStatus($, local)
@@ -416,12 +463,22 @@ async function pin($: EngineInterface, local: Local, parsed: TaskList, isAsked: 
   return pinned
 }
 
-// Opens the pane where the band cannot show the list, or where the person asked for it.
+// Whether the band is where the person sees the list now.
+function isBandShown(local: Local) {
+  return local.isBandSeen && !local.isBandCollapsed
+}
+
+// Opens the pane where the band does not show the list.
 async function openPane($: EngineInterface, local: Local, isAsked: boolean) {
-  if (local.isBandSeen && !isAsked) {
+  // Asked, a collapsed band needs the pane; unasked, the person's collapse stands.
+  if (isAsked ? isBandShown(local) : local.isBandSeen) {
     return
   }
 
+  await placePane($)
+}
+
+async function placePane($: EngineInterface) {
   try {
     await $.ui.open({ id: PANE, title: '할 일' })
   } catch {
@@ -437,17 +494,21 @@ async function closePane($: EngineInterface) {
   }
 }
 
-// The status line under the prompt: the next task, kept beside the engine's own notices.
 async function syncStatus($: EngineInterface, local: Local) {
   const request = ++local.statusRequest
   const state = await read($, panel)
   // A later request may have published a newer snapshot while this read waited.
   // Request order also covers visibility changes, which do not change revision.
   if (request !== local.statusRequest) return
-  const text = statusLine(state.list, state.isHidden)
+  showStatus($, local, state.list, state.isHidden)
+}
+
+// The status line under the prompt: the next task, for when the band is not there to show it.
+function showStatus($: EngineInterface, local: Local, list: TaskList | null, isHidden: boolean) {
+  local.statusRequest += 1
 
   try {
-    $.ui.status(text)
+    $.ui.status(isBandShown(local) ? undefined : statusLine(list, isHidden))
   } catch {
     // A session with no surface keeps no status line.
   }
@@ -456,7 +517,7 @@ async function syncStatus($: EngineInterface, local: Local) {
 // Asks a fork of this conversation for the user's open steps, for a list the model never pinned.
 async function scan($: EngineInterface, local: Local): Promise<{ text: string; context?: string[] }> {
   // Starting a newer request invalidates earlier ones even if it finds no tasks.
-  const started = await update($, panel, state => ({ ...state, scanId: state.scanId + 1 }))
+  const started = await write($, state => ({ ...state, scanId: state.scanId + 1 }))
   const reply = await $.model.fork({
     prompt: 'Look at your recent replies in this conversation. List the steps you asked the USER to perform themselves (not your own work), in order, from the most recent such list. Answer with JSON only: {"title": string, "tasks": [{"text": string, "group"?: string, "done"?: boolean}]}, written in the user\'s language, "done": true for steps the user has already said they finished. Answer {"tasks": []} when there are none.',
   })
@@ -473,7 +534,7 @@ async function scan($: EngineInterface, local: Local): Promise<{ text: string; c
 
   // Validate and commit in one update so a concurrent clear/mark/pin cannot slip between them.
   let isApplied = false
-  const applied = await update($, panel, state => {
+  const applied = await write($, state => {
     isApplied = false
     if (state.revision !== started.revision || state.scanId !== started.scanId) {
       return state

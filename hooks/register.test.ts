@@ -14,6 +14,7 @@ const BAND = {
   component: 'AbovePrompt',
   props: {
     hasSurvey: false,
+    isCollapsed: false,
     isWorking: false,
     maxRows: 20,
     bodyColumns: 80,
@@ -339,7 +340,7 @@ test('session start migrates legacy progress and display settings only once', as
   await $.session.start(session)
   expect((await ui.find({ key: 'header' }))?.text).toContain('2/3')
   expect((await ui.find({ key: 'next' }))?.text).toMatch(/3\. .*ArgoCD/)
-  expect(statuses[statuses.length - 1]).toContain('다음 할 일 3/3')
+  expect(statuses[statuses.length - 1]).toBeUndefined()
 
   await $.command.run(todo('clear'))
   await $.session.start(session)
@@ -348,7 +349,7 @@ test('session start migrates legacy progress and display settings only once', as
   await ui.unmount()
 })
 
-test('a band another plugin holds sends the list to a pane and the status line', async ($, on) => {
+test('a surface that never draws the band gets the list in a pane and the status line', async ($, on) => {
   const opened: string[] = []
   const statuses: (string | undefined)[] = []
   on('ui.open', (_, e) => {
@@ -437,7 +438,6 @@ test('scan pins a list and preserves local done and undone states in the panel a
   const ui = await $.ui.mount({ plugin: 'todo-panel', surface: 'terminal', ...BAND })
   const first = await $.command.run(todo('scan'))
   expect(first.text).toContain('할 일 3개를 고정했습니다. 다음: 1.')
-  expect(opened).toEqual(['todo-panel'])
   expect((await ui.find({ key: 'header' }))?.text).toContain('0/3')
 
   await ui.press({ key: 'done' })
@@ -458,8 +458,9 @@ test('scan pins a list and preserves local done and undone states in the panel a
   expect(context).toContain('1/3 done; the panel shows task 2 as next.')
   expect(context).toContain('1. [x] (1. PR 리뷰와 머지) #49를 Ready')
   expect(context).toContain('2. [ ] (1. PR 리뷰와 머지) #100을')
-  expect(statuses[statuses.length - 1]).toContain('다음 할 일 2/3: #100을')
-  expect(opened).toEqual(['todo-panel', 'todo-panel'])
+  // The band shows the list, so neither a pane nor the status line repeats it.
+  expect(statuses.filter(text => text !== undefined)).toEqual([])
+  expect(opened).toEqual([])
   await ui.unmount()
 })
 
@@ -593,7 +594,7 @@ test('only the latest scan may apply, even when it finds no list or fails', asyn
     expect(discarded.context ?? []).toEqual([])
     expect((await ui.find({ key: 'header' }))?.text).toContain(hasLatestList ? '최신 스캔' : TASKS.title)
     expect((await ui.find({ key: 'next' }))?.text).toContain(hasLatestList ? '최신 작업입니다.' : '#49를 Ready')
-    expect(opened).toEqual(hasLatestList ? ['todo-panel'] : [])
+    expect(opened).toEqual([])
   }
   await ui.unmount()
 })
@@ -687,4 +688,118 @@ test('rejected generation does not invalidate a pending scan', async ($, on) => 
   const scanned = await pending
   expect(scanned.text).toContain('고정했습니다')
   expect(scanned.context?.[0]).toContain('listId:')
+})
+
+test('a collapsed band hands over to the status line, and /todo opens the pane', async ($, on) => {
+  engineBand(on)
+  const opened: string[] = []
+  const statuses: (string | undefined)[] = []
+  on('ui.open', (_, e) => {
+    opened.push(e.id)
+    return { value: { isPlaced: true as const } }
+  })
+  on('ui.status', (_, e) => {
+    statuses.push(e.text)
+    return { value: undefined }
+  })
+  const last = () => statuses[statuses.length - 1]
+
+  const shown = await $.ui.mount({ plugin: 'todo-panel', surface: 'terminal', ...BAND })
+  await $.tool.call({ tool: 'mcp__todo-panel__set_user_tasks', ...TASKS })
+  expect(last()).toBeUndefined()
+  await shown.unmount()
+
+  const collapsed = await $.ui.mount({ plugin: 'todo-panel', surface: 'terminal', ...BAND, props: { ...BAND.props, isCollapsed: true } })
+  expect(last()).toContain('다음 할 일 1/3')
+
+  // A list the model pins respects the collapse; the person's own command opens the pane.
+  await $.tool.call({ tool: 'mcp__todo-panel__set_user_tasks', ...TASKS })
+  expect(opened).toEqual([])
+  expect((await $.command.run(todo(''))).text).toBe('할 일 패널을 열었습니다.')
+  expect(opened).toEqual(['todo-panel'])
+  await collapsed.unmount()
+
+  const again = await $.ui.mount({ plugin: 'todo-panel', surface: 'terminal', ...BAND })
+  expect(last()).toBeUndefined()
+  await again.unmount()
+})
+
+test('every panel write is kept with the conversation, and an empty session writes none', async ($, on) => {
+  engineBand(on)
+  const kept: unknown[] = []
+  on('state.set', { plugin: 'todo-panel', key: 'panel' }, (_, e, next) => {
+    kept.push(e.lasts)
+    return next(e)
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__todo-panel__${e.name}` } }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('ui.status', () => ({ value: undefined }))
+  on('model.fork', () => ({ value: answered(JSON.stringify(TASKS)) }))
+
+  await $.session.start({ cwd: '/tmp/todo-panel-test', surface: 'terminal', isInteractive: true })
+  expect(kept).toEqual([])
+
+  const ui = await $.ui.mount({ plugin: 'todo-panel', surface: 'terminal', ...BAND })
+  await $.tool.call({ tool: 'mcp__todo-panel__set_user_tasks', ...TASKS })
+  await $.tool.call({ tool: 'mcp__todo-panel__mark_user_tasks', done: [1] })
+  for (const key of ['done', 'expand', 'hide']) await ui.press({ key })
+  for (const args of ['', 'show', 'hide', 'undo 1', 'done', 'scan', 'clear']) await $.command.run(todo(args))
+
+  expect(kept.length > 10).toBe(true)
+  expect(kept.filter(lasts => lasts !== 'transcript')).toEqual([])
+  await ui.unmount()
+})
+
+test('ending the conversation takes its status line away', async ($, on) => {
+  const statuses: (string | undefined)[] = []
+  on('ui.open', () => ({ value: { isPlaced: true as const } }))
+  on('ui.status', (_, e) => {
+    statuses.push(e.text)
+    return { value: undefined }
+  })
+  on('session.end', (_, e) => ({ sessionId: e.sessionId }))
+
+  await $.tool.call({ tool: 'mcp__todo-panel__set_user_tasks', ...TASKS })
+  expect(statuses[statuses.length - 1]).toContain('다음 할 일 1/3')
+  await $.session.end({ reason: 'clear', sessionId: 's', resume: { id: 's' } })
+  expect(statuses[statuses.length - 1]).toBeUndefined()
+})
+
+test('only the main conversation is offered the tools', async ($, on) => {
+  on('tool.offer', () => ({ isOffered: true }))
+  const provider = { plugin: 'todo-panel', tier: 'user' as const }
+
+  for (const tool of ['mcp__todo-panel__set_user_tasks', 'mcp__todo-panel__mark_user_tasks']) {
+    expect(await $.tool.offer({ tool, provider, for: 'list' })).toEqual({ isOffered: true })
+    expect(await $.tool.offer({ tool, provider, for: 'list', agentId: 'a1', subagentType: 'Explore' })).toEqual({ isOffered: false })
+  }
+})
+
+test('mark with no arguments reads the list back', async $ => {
+  await $.tool.call({ tool: 'mcp__todo-panel__set_user_tasks', ...TASKS })
+  const seen = String((await $.tool.call({ tool: 'mcp__todo-panel__mark_user_tasks' })).result)
+  expect(seen).toContain('0/3 done')
+  expect(seen).not.toContain('nothing changed')
+})
+
+test('the pane keeps its controls in place, and shows the next step alone as a widget', async ($, on) => {
+  on('ui.open', () => ({ value: { isPlaced: true as const } }))
+  await $.tool.call({ tool: 'mcp__todo-panel__set_user_tasks', ...TASKS })
+  const pane = {
+    plugin: 'todo-panel', component: 'Pane', requestId: 'todo-panel',
+    props: { title: '할 일', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
+  } as const
+
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...pane, surface })
+    expect((await ui.find({ key: 'rows' }))?.text).toContain('ArgoCD')
+    expect(await ui.find({ key: 'done' })).toBeDefined()
+    await ui.unmount()
+  }
+
+  const widget = await $.ui.mount({ ...pane, surface: 'desktop', props: { ...pane.props, placement: 'widget' } })
+  expect((await widget.find({ key: 'next' }))?.text).toContain('#49')
+  expect(await widget.find({ key: 't2' })).toBeUndefined()
+  await widget.unmount()
 })

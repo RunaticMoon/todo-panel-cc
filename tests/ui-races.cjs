@@ -41,7 +41,8 @@ function runtime() {
   const emit = (name, event) => hooks.find(h => h.name === name && Object.entries(h.filter).every(([k,v]) => event[k] === v)).fn($, event, async () => null)
   const set = (texts = ['A', 'B', 'C']) => emit('tool.call', { tool: 'mcp__todo-panel__set_user_tasks', tasks: texts.map(text => ({ text })) })
   const command = args => emit('command.run', { command: 'todo', args })
-  const render = component => emit('ui.render', { component, requestId: 'todo-panel', props: { bodyColumns: 80, hasSurvey: false } })
+  // Collapsed, the band still answers a tree and the status line is in use, which the ordering checks read.
+  const render = (component, isCollapsed = false) => emit('ui.render', { component, requestId: 'todo-panel', props: { bodyColumns: 80, hasSurvey: false, isCollapsed } })
   const find = (node, key) => node && typeof node === 'object' && (node.props?.key === key ? node : node.children?.map(n => find(n, key)).find(Boolean))
   const press = (tree, key) => { const node = find(tree, key); assert.ok(node, key); return node.props.onPress() }
   return { set, command, render, press, statuses, state: () => state,
@@ -72,7 +73,7 @@ async function main() {
     await Promise.all([r.press(fresh, 'done'), r.press(fresh, 'done')]); assert.equal(r.state().list.tasks.filter(t => t.isDone).length, 2); checks++
   }
   for (const change of ['done', 'hide', 'clear', 'pin']) {
-    const r = runtime(); await r.set(); const tree = await r.render('AbovePrompt')
+    const r = runtime(); await r.set(); const tree = await r.render('AbovePrompt', true)
     // finishNext updates without a preliminary read; gate its status snapshot.
     const g = r.gate(); const pending = r.press(tree, 'done'); await g.reached.promise
     if (change === 'pin') await r.set(['NEW']); else await r.command(change)
@@ -82,7 +83,7 @@ async function main() {
   }
   // Two registrations have independent ordering tokens.
   const a = runtime(), b = a.registerAgain(); await a.set()
-  const old = await a.render('AbovePrompt'), g = a.gate(); const pending = a.press(old, 'done'); await g.reached.promise
+  const old = await a.render('AbovePrompt', true), g = a.gate(); const pending = a.press(old, 'done'); await g.reached.promise
   await b.command('hide'); g.release.resolve(); await pending
   assert.match(a.statuses.at(-1), /B/); checks++
   // Legacy states normalize missing generation to zero.
