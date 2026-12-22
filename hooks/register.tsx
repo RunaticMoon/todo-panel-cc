@@ -302,12 +302,14 @@ export const register: Register = on => {
     const { list: current, listId } = await read($, panel)
     const elements = $.ui.resolve(e) as unknown as ListElements
     const { Box, Button, Text } = elements
+    // The desktop app's minimized pane: room for a glance, and clicks may not reach it.
+    const isWidget = e.props.placement === 'widget'
 
     if (current === null) {
       return (
         <Box flexDirection="column">
           <Text dimColor>고정된 할 일이 없습니다. /todo scan 으로 최근 응답에서 찾아볼 수 있습니다.</Text>
-          <Button key="close" hotkey="q" role="dismiss" label="닫기" onPress={() => closePane($)} />
+          {!isWidget && <Button key="close" hotkey="q" role="dismiss" label="닫기" onPress={() => closePane($)} />}
         </Box>
       )
     }
@@ -315,8 +317,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" width={Math.max(20, e.props.bodyColumns)}>
         {drawList($, local, elements, current, listId ?? 0, {
-          // The desktop app's minimized pane has room for a glance alone.
-          expanded: e.props.placement !== 'widget', canExpand: false, canClose: true, canScroll: true,
+          expanded: !isWidget, canExpand: false, canClose: true, canScroll: true, isGlance: isWidget,
         })}
       </Box>
     )
@@ -325,21 +326,22 @@ export const register: Register = on => {
 
 type ListElements = Pick<Elements['terminal'], 'Box' | 'Button' | 'Text'>
 
-type DrawOptions = { expanded: boolean; canExpand: boolean; canClose: boolean; canScroll: boolean }
+type DrawOptions = { expanded: boolean; canExpand: boolean; canClose: boolean; canScroll: boolean; isGlance?: boolean }
 
 // The list as the band and the pane draw it: the next task, or every task when expanded.
 function drawList($: EngineInterface, local: Local, { Box, Button, Text }: ListElements, current: TaskList, listId: number, options: DrawOptions) {
-  const { expanded, canExpand, canClose, canScroll } = options
+  const { expanded, canExpand, canClose, canScroll, isGlance = false } = options
   const next_ = nextIndex(current)
   const total = current.tasks.length
 
   const toggle = (i: number) => changeList($, local, l => (l === null ? l : markTasks(l, [i], !l.tasks[i]?.isDone)), listId)
-  // The next task is read again at press time, so two quick presses finish two tasks.
+  // The next task is read again at press time, so two quick presses finish two tasks. The list
+  // is the one drawn, so a press after a replacement finishes nothing in the newer list.
   const finishNext = () =>
     changeList($, local, l => {
       const i = l === null ? -1 : nextIndex(l)
       return l === null || i === -1 ? l : markTasks(l, [i], true)
-    })
+    }, listId)
   const hide = async () => {
     await write($, state => ({ ...state, isHidden: true }))
     await syncStatus($, local)
@@ -379,7 +381,7 @@ function drawList($: EngineInterface, local: Local, { Box, Button, Text }: ListE
             </Text>
           </Box>
         )}
-        {controls}
+        {!isGlance && controls}
       </Box>
     )
   }
