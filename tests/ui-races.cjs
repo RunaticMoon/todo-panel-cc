@@ -163,6 +163,34 @@ async function main() {
       assert.equal(r.state().listId, before.listId + 1)
       assert.equal(r.state().revision, before.revision + 1)
     })
+    // GH #17: reopening a step keeps the generation, so the button must also check that
+    // the list is still completed.
+    for (const [how, reopen] of [['/todo undo', r => r.command('undo 1')], ['mark undone', r => r.mark({ undone: [1] })]]) {
+      await check(`${surface}: stale clear keeps a list reopened by ${how}`, async () => {
+        const { r, stale } = await completed(surface)
+        await reopen(r)
+        const before = r.state()
+        await r.press(stale, 'clear')
+        assert.equal(r.state(), before)
+        assert.equal(r.state().list.tasks[0].isDone, false)
+      })
+    }
+    await check(`${surface}: a reopened list is rechecked when the atomic update retries`, async () => {
+      const { r, stale } = await completed(surface)
+      const { list, listId, revision } = r.state()
+      r.retry(() => r.replace({ ...r.state(), list: { ...list, tasks: [{ ...list.tasks[0], isDone: false }] }, revision: revision + 1 }))
+      await r.press(stale, 'clear')
+      assert.equal(r.state().list.tasks[0].isDone, false)
+      assert.equal(r.state().listId, listId)
+      assert.equal(r.state().revision, revision + 1)
+    })
+    await check(`${surface}: a list reopened and completed again still clears`, async () => {
+      const { r, stale } = await completed(surface)
+      await r.command('undo 1')
+      await r.command('done')
+      await r.press(stale, 'clear')
+      assert.equal(r.state().list, null)
+    })
   }
   // The model tool's clear and /todo clear keep clearing unconditionally.
   await check('model clear ignores a stale listId', async () => {

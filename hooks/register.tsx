@@ -436,11 +436,15 @@ function write($: EngineInterface, change: (state: Panel) => Panel) {
 // Clearing is a replacement too: a numbered target read from the old list must
 // not apply to whatever comes next. The revision bump also discards a pending scan.
 // The button names the generation it was drawn for, so a press after a replacement
-// or a re-pin leaves the newer list alone.
+// or a re-pin leaves the newer list alone. It is drawn for a completed list only, so a
+// press after a step was reopened leaves that list alone too.
 async function clearList($: EngineInterface, local: Local, expectedListId?: number) {
   const cleared = await write($, current => {
     // Recheck on every atomic retry, not just when the button was pressed.
-    if (expectedListId !== undefined && (current.listId ?? 0) !== expectedListId) return current
+    if (expectedListId !== undefined) {
+      const isCompleted = current.list !== null && nextIndex(current.list) === -1
+      if ((current.listId ?? 0) !== expectedListId || !isCompleted) return current
+    }
     return {
       ...current, list: null, listId: (current.listId ?? 0) + 1, revision: current.revision + 1,
     }
