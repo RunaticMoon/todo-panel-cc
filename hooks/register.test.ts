@@ -828,5 +828,10 @@ test('the pane keeps its controls in place, and shows the next step alone as a w
   const widget = await $.ui.mount({ ...pane, surface: 'desktop', props: { ...pane.props, placement: 'widget' } })
   expect((await widget.find({ key: 'next' }))?.text).toContain('#49')
   expect(await widget.find({ key: 't2' })).toBeUndefined()
+  // Clicks may not reach a widget, so it offers none, with a list or without.
+  expect(await widget.find({ type: 'Button' })).toBeUndefined()
+  await $.tool.call({ tool: 'mcp__todo-panel__mark_user_tasks', clear: true })
+  expect(await widget.find({ type: 'Text', text: /고정된 할 일이 없습니다/ })).toBeDefined()
+  expect(await widget.find({ type: 'Button' })).toBeUndefined()
   await widget.unmount()
 })

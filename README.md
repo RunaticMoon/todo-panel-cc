@@ -24,7 +24,7 @@ They track different things. Claude Code's to-do tools (TodoWrite, TaskCreate, â
 
 Claude Code gives each plugin a row of its own in the band, so another plugin's band sits beside todo-panel's. Where todo-panel's row is never drawn (a surface with no band, or a plugin that answers over it), it opens a **pane** with the full list instead, docked beside the transcript, and uses the status line. A pane the model's tool call opens on its own is drawn only on terminals at least 144 columns wide; `/todo` or `/todo pane` opens it at any width. `/todo` also opens the pane while the band is collapsed.
 
-In the pane a long list scrolls between the header and the buttons. Minimized to a widget in the desktop app, it shows the next step alone.
+In the pane a long list scrolls between the header and the buttons. Minimized to a widget in the desktop app, it shows the next step alone, with no buttons.
 
 ## How the list gets there
 
@@ -128,7 +128,11 @@ claude plugin test .                          # run hooks/*.test.ts
 ### Isolated UI race regression checks
 
 `node tests/ui-races.cjs /path/to/typescript` transpiles the actual hook sources and
-checks stale row and clear-button callbacks (band and pane), atomic retries, rapid completion,
+checks stale row, done-button and clear-button callbacks (band and pane), atomic retries, rapid completion,
 legacy generations, and out-of-order status snapshots. The TypeScript argument
 may be omitted when `typescript` is installed locally. This deterministic mock
 harness complements, but does not replace, `claude plugin test .` in the host.
+
+## License
+
+[MIT](LICENSE)

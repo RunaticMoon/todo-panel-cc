@@ -192,6 +192,28 @@ async function main() {
       assert.equal(r.state().list, null)
     })
   }
+  // The done button names its generation too: a late press must not finish a step the person
+  // never saw. Two quick presses on one drawing still finish two (checked above).
+  for (const surface of ['AbovePrompt', 'Pane']) {
+    for (const [how, replace] of [['a replacement', r => r.set(['X', 'Y'])], ['an identical re-pin', r => r.set(['A', 'B'])]]) {
+      await check(`${surface}: stale done leaves ${how} alone`, async () => {
+        const r = runtime(); await r.set(['A', 'B']); const stale = await r.render(surface)
+        await replace(r)
+        const before = r.state()
+        await r.press(stale, 'done')
+        assert.equal(r.state(), before)
+        assert.equal(r.state().list.tasks[0].isDone, false)
+      })
+    }
+    await check(`${surface}: stale done is rechecked when the atomic update retries`, async () => {
+      const r = runtime(); await r.set(['A', 'B']); const stale = await r.render(surface)
+      const { listId, revision } = r.state()
+      r.retry(() => r.replace({ ...r.state(), list: { title: 'replacement', tasks: [{ text: 'X', isDone: false }] }, listId: listId + 1, revision: revision + 1 }))
+      await r.press(stale, 'done')
+      assert.equal(r.state().list.tasks[0].isDone, false)
+      assert.equal(r.state().revision, revision + 1)
+    })
+  }
   // The model tool's clear and /todo clear keep clearing unconditionally.
   await check('model clear ignores a stale listId', async () => {
     const r = runtime()
